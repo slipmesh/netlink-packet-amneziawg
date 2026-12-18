@@ -5,10 +5,9 @@
 //! tests, which read their tunnel with a packet socket.
 //!
 //! These tests are compiled only on Linux. They skip themselves when the
-//! AmneziaWG family is not available or the process lacks the privileges they
-//! need; the ones that set ranges also skip on a module older than AmneziaWG
-//! 3.0. `AWG_INTEGRATION=1` says the run is meant to reach the module: then a
-//! test that cannot run here fails.
+//! AmneziaWG family is not available, its module is older than AmneziaWG 3.0
+//! or the process lacks the privileges they need. `AWG_INTEGRATION=1` says the
+//! run is meant to reach the module: then a test that cannot run here fails.
 
 #![cfg(target_os = "linux")]
 
@@ -67,33 +66,23 @@ fn skip<T>(reason: &str) -> Option<T> {
     None
 }
 
-/// A genetlink handle and the amneziawg family version, or `None` when the
-/// tests cannot run here.
-async fn setup() -> Option<(GenetlinkHandle, u32)> {
+/// A genetlink handle, or `None` when the tests cannot run here.
+async fn setup() -> Option<GenetlinkHandle> {
     if !nix::unistd::geteuid().is_root() {
         return skip("not running as root");
     }
     let (connection, mut handle, _) = genetlink::new_connection().unwrap();
     tokio::spawn(connection);
-    let Some(version) = family_version(&mut handle).await else {
-        return skip("amneziawg family not available");
-    };
-    Some((handle, version))
-}
-
-/// As [`setup`], for a test that sets ranges: they are emitted in the form
-/// of genl family version 3, which an older module does not take.
-async fn setup_for_ranges() -> Option<GenetlinkHandle> {
-    let (handle, version) = setup().await?;
-    if version < 3 {
-        return skip("the module is older than AmneziaWG 3.0");
+    match family_version(&mut handle).await {
+        None => skip("amneziawg family not available"),
+        Some(version) if version < 3 => skip("the module is older than AmneziaWG 3.0"),
+        Some(_) => Some(handle),
     }
-    Some(handle)
 }
 
-/// As [`setup_for_ranges`], for a test that reads its tunnel.
+/// As [`setup`], for a test that reads its tunnel.
 async fn setup_for_link() -> Option<GenetlinkHandle> {
-    let handle = setup_for_ranges().await?;
+    let handle = setup().await?;
     match tunnel_tap() {
         Ok(_) => Some(handle),
         Err(Errno::EPERM) => skip("no CAP_NET_RAW for the packet socket that reads the tunnel"),
@@ -101,9 +90,8 @@ async fn setup_for_link() -> Option<GenetlinkHandle> {
     }
 }
 
-/// Queries the genl family version of the amneziawg module: 2 for the
-/// v1.0 module, 3 for AmneziaWG 3.0. `None` when the family is not
-/// registered.
+/// Queries the genl family version of the amneziawg module: 3 since AmneziaWG
+/// 3.0. `None` when the family is not registered.
 async fn family_version(handle: &mut GenetlinkHandle) -> Option<u32> {
     let genlmsg: GenlMessage<GenlCtrl> = GenlMessage::from_payload(GenlCtrl {
         cmd: GenlCtrlCmd::GetFamily,
@@ -230,20 +218,24 @@ async fn with_interfaces<const N: usize>(
     }
 }
 
-fn allowed_ip(address: IpAddr, cidr: u8) -> AmneziaWireguardAllowedIp {
-    let family = match address {
+fn family(address: IpAddr) -> AmneziaWireguardAllowedIpAttr {
+    AmneziaWireguardAllowedIpAttr::Family(match address {
         IpAddr::V4(_) => AmneziaWireguardAddressFamily::Ipv4,
         IpAddr::V6(_) => AmneziaWireguardAddressFamily::Ipv6,
-    };
+    })
+}
+
+fn allowed_ip(address: IpAddr, cidr: u8) -> AmneziaWireguardAllowedIp {
     AmneziaWireguardAllowedIp(vec![
-        AmneziaWireguardAllowedIpAttr::Family(family),
+        family(address),
         AmneziaWireguardAllowedIpAttr::IpAddr(address),
         AmneziaWireguardAllowedIpAttr::Cidr(cidr),
     ])
 }
 
-/// A peer's allowed IPs as address and prefix length, in order: the kernel
-/// reports an allowed IP's attributes in an order of its own.
+/// A peer's allowed IPs as address and prefix length, in order, each checked to
+/// carry its address's family: the kernel reports an allowed IP's attributes in
+/// an order of its own.
 fn allowed_ips(peer: &[P]) -> Vec<(IpAddr, u8)> {
     let mut ips: Vec<_> = peer
         .iter()
@@ -261,8 +253,13 @@ fn allowed_ips(peer: &[P]) -> Vec<(IpAddr, u8)> {
                 AmneziaWireguardAllowedIpAttr::Cidr(cidr) => Some(*cidr),
                 _ => None,
             });
+            let address = address.unwrap_or_else(|| panic!("allowed IP {ip:?} without an address"));
+            assert!(
+                ip.contains(&family(address)),
+                "allowed IP {ip:?} without its address's family"
+            );
             (
-                address.unwrap_or_else(|| panic!("allowed IP {ip:?} without an address")),
+                address,
                 cidr.unwrap_or_else(|| panic!("allowed IP {ip:?} without a prefix length")),
             )
         })
@@ -444,12 +441,10 @@ fn device_parameters(header_protection_key: [u8; 32], content_padding: R<u16>) -
 
 const CONTENT_PADDING: R<u16> = R { lo: 8, hi: 16 };
 
-// The one test that runs on a module older than AmneziaWG 3.0, whose device
-// the crate still reads.
 #[tokio::test]
 async fn test_get_device_on_amneziawg_interface() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some((mut handle, _)) = setup().await else {
+    let Some(mut handle) = setup().await else {
         return;
     };
 
@@ -466,7 +461,7 @@ async fn test_get_device_on_amneziawg_interface() {
 #[tokio::test]
 async fn test_set_and_get_amnezia_parameters() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup_for_ranges().await else {
+    let Some(mut handle) = setup().await else {
         return;
     };
 
@@ -530,7 +525,7 @@ async fn test_set_and_get_amnezia_parameters() {
 #[tokio::test]
 async fn test_overlapping_header_ranges_are_refused() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup_for_ranges().await else {
+    let Some(mut handle) = setup().await else {
         return;
     };
 
@@ -552,7 +547,7 @@ async fn test_overlapping_header_ranges_are_refused() {
 #[tokio::test]
 async fn test_device_dump_split_over_messages_is_read_whole() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some((mut handle, _)) = setup().await else {
+    let Some(mut handle) = setup().await else {
         return;
     };
 
@@ -602,7 +597,7 @@ async fn test_device_dump_split_over_messages_is_read_whole() {
 #[tokio::test]
 async fn test_peer_and_allowed_ip_flags_take_effect() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some((mut handle, _)) = setup().await else {
+    let Some(mut handle) = setup().await else {
         return;
     };
 
@@ -875,8 +870,8 @@ const UDP_HEADER_LEN: usize = 8;
 
 /// Passes a small payload and one at the tunnel MTU each way over a link with
 /// every device parameter set, and reads back what the link shows. Cookie
-/// replies, and so `S3` and `H3`, never go out on it, and no timer fires in a
-/// run this short.
+/// replies, and so `S3` and `H3`, never go out on it, and the rekey, reject and
+/// keepalive timeouts do not fire in a run this short.
 async fn link_passes_traffic(content_padding: R<u16>) {
     let _guard = TEST_MUTEX.lock().await;
     let Some(mut handle) = setup_for_link().await else {

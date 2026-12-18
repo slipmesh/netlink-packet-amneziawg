@@ -27,6 +27,7 @@ use netlink_packet_amneziawg::{
 // netlink header purged(generic netlink command is first byte).
 //  * private key is masked to vec![01..31]
 //  * ip address is masked to 1.1.1.1:1111
+//  * the keepalive is in the 4-byte form of AmneziaWG 3.0
 #[test]
 fn test_query_reply() {
     let raw: Vec<u8> = vec![
@@ -43,8 +44,8 @@ fn test_query_reply() {
         0xa0, 0x44, 0x24, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x06, 0x00, 0x9a, 0x24, 0x77,
-        0x69, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0e, 0xa8, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00,
-        0x05, 0x00, 0x19, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x08, 0x00, 0x80, 0x40, 0x1d, 0x00, 0x00,
+        0x69, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0e, 0xa8, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00,
+        0x05, 0x00, 0x19, 0x00, 0x19, 0x00, 0x0c, 0x00, 0x08, 0x00, 0x80, 0x40, 0x1d, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x0c, 0x00, 0x07, 0x00, 0x98, 0x44, 0xd0, 0x01, 0x00, 0x00, 0x00, 0x00,
         0x08, 0x00, 0x0a, 0x00, 0x01, 0x00, 0x00, 0x00, 0x14, 0x00, 0x04, 0x00, 0x02, 0x00, 0x04,
         0x57, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00,
@@ -105,14 +106,10 @@ fn test_query_reply() {
         AmneziaWireguardMessage::parse_with_param(&raw[4..], header).unwrap(),
     );
 
-    // The keepalive in this capture is the 2-byte form of a module older than AmneziaWG 3.0 and
-    // is emitted in the 4-byte one, so what is emitted is compared after reading it back.
-    let mut buffer = vec![0; expected.buffer_len()];
-    expected.emit(&mut buffer);
-    assert_eq!(
-        expected,
-        AmneziaWireguardMessage::parse_with_param(&buffer, header).unwrap(),
-    );
+    let mut buffer = vec![0; expected.buffer_len() + header.buffer_len()];
+    header.emit(&mut buffer);
+    expected.emit(&mut buffer[4..]);
+    assert_eq!(&buffer, &raw);
 }
 
 // nlmon capture of kernel netlink packet reply of `sudo wg setconf` command
@@ -196,21 +193,6 @@ fn nla(kind: u16, payload: &[u8]) -> Vec<u8> {
     wire
 }
 
-fn parse_msg(attributes: &[u8], version: u8) -> Vec<AmneziaWireguardAttribute> {
-    parse_msg_checked(attributes, version).unwrap()
-}
-
-fn parse_msg_checked(
-    attributes: &[u8],
-    version: u8,
-) -> Result<Vec<AmneziaWireguardAttribute>, netlink_packet_core::DecodeError> {
-    let header = GenlHeader {
-        cmd: AmneziaWireguardCmd::GetDevice.into(),
-        version,
-    };
-    AmneziaWireguardMessage::parse_with_param(attributes, header).map(|msg| msg.attributes)
-}
-
 #[test]
 fn test_empty_peers_roundtrip() {
     let msg = AmneziaWireguardMessage {
@@ -223,7 +205,14 @@ fn test_empty_peers_roundtrip() {
 
     let mut buffer = vec![0; msg.buffer_len()];
     msg.emit(&mut buffer);
-    assert_eq!(parse_msg(&buffer, 2), msg.attributes);
+    let header = GenlHeader {
+        cmd: msg.cmd.into(),
+        version: 3,
+    };
+    assert_eq!(
+        AmneziaWireguardMessage::parse_with_param(&buffer, header).unwrap(),
+        msg
+    );
 }
 
 // Every attribute AmneziaWG adds, pinned to the bytes the AmneziaWG 3.0 kernel module expects
@@ -328,20 +317,6 @@ fn test_amnezia_attribute_wire_format() {
     }
 }
 
-// A module older than AmneziaWG 3.0 sends the keepalive as the 2 bytes WireGuard does.
-#[test]
-fn test_keepalive_of_an_older_module_is_the_range_of_one_value() {
-    use AmneziaWireguardPeerAttribute::PersistentKeepalive;
-
-    let peers = nla(8 | 0x8000, &nla(0x8000, &nla(5, &hex!("1900"))));
-    assert_eq!(
-        parse_msg(&peers, 2),
-        vec![AmneziaWireguardAttribute::Peers(vec![
-            AmneziaWireguardPeer(vec![PersistentKeepalive(25.into())])
-        ])]
-    );
-}
-
 // Kinds neither crate knows, such as the zero-length WGPEER_A_ADVANCED_SECURITY flag (11) the
 // AmneziaWG module puts into WG_CMD_UNKNOWN_PEER, must survive parsing and emit unchanged.
 #[test]
@@ -371,93 +346,6 @@ fn test_unknown_attributes_roundtrip_as_other() {
     );
 }
 
-// The genl header carries the family version, which fixes the magic header wire type: an 8-byte
-// u64 range from a version 3 module stays a range even when its bytes read as a digit string,
-// a version 2 string is read as a number or as `lo-hi`, and a version 1 u32 stays a number.
-#[test]
-fn test_magic_header_decoded_by_family_version() {
-    use AmneziaWireguardAttribute::H1;
-    use AmneziaWireguardRange as R;
-
-    let digits = nla(14, b"1234567\0");
-    let as_u64 = R {
-        lo: 875770417,
-        hi: 3618357,
-    };
-    assert_eq!(parse_msg(&digits, 3), vec![H1(as_u64)]);
-    assert_eq!(parse_msg(&digits, 2), vec![H1(1234567.into())]);
-    let spec = nla(14, b"61220074-118999195\0");
-    let range = R {
-        lo: 61220074,
-        hi: 118999195,
-    };
-    assert_eq!(parse_msg(&spec, 2), vec![H1(range)]);
-    assert_eq!(parse_msg(&nla(14, b"123\0"), 1), vec![H1(3355185.into())]);
-}
-
-// A reply has to be readable whatever the module holds, so the ends are not put in order; a
-// string that is no number and no two numbers around a dash is refused.
-#[test]
-fn test_magic_header_string_is_read_as_it_is_or_refused() {
-    use AmneziaWireguardAttribute::H1;
-
-    let parse = |spec: &[u8]| {
-        let header = GenlHeader {
-            cmd: AmneziaWireguardCmd::GetDevice.into(),
-            version: 2,
-        };
-        AmneziaWireguardMessage::parse_with_param(&nla(14, spec), header).map(|msg| msg.attributes)
-    };
-
-    assert_eq!(
-        parse(b"9-5\0").unwrap(),
-        vec![H1(AmneziaWireguardRange { lo: 9, hi: 5 })]
-    );
-    for spec in [
-        &b"\0"[..],
-        b"-\0",
-        b"5-\0",
-        b"-5\0",
-        b"1-2-3\0",
-        b"4294967296\0",
-        b"12\0junk",
-        b"12\0\0",
-        b"12",
-        b"+12\0",
-        b" 12\0",
-    ] {
-        assert!(parse(spec).is_err(), "{spec:?}");
-    }
-}
-
-// An attribute parsed on its own has no genl header. It is read in the form this crate emits,
-// so that what is emitted is read back: the bytes of a range can spell a string of digits.
-#[test]
-fn test_magic_header_without_family_version_is_read_in_the_emitted_form() {
-    use netlink_packet_core::NlaBuffer;
-
-    use AmneziaWireguardAttribute::H1;
-    use AmneziaWireguardRange as R;
-
-    let parse = |payload: &[u8]| {
-        let wire = nla(14, payload);
-        AmneziaWireguardAttribute::parse(&NlaBuffer::new_checked(&wire).unwrap())
-    };
-
-    assert_eq!(
-        parse(&hex!("0500 0000 0900 0000")).unwrap(),
-        H1(R { lo: 5, hi: 9 })
-    );
-    let digits = R {
-        lo: 875770417,
-        hi: 3618357,
-    };
-    assert_eq!(parse(b"1234567\0").unwrap(), H1(digits));
-    assert!(parse(&hex!("7b00 0000")).is_err());
-    assert!(parse(b"5-9\0").is_err());
-    assert!(parse(&hex!("0102")).is_err());
-}
-
 // Whatever the module holds is read and sent again as it is: a range with its ends out of
 // order, the zero range, the widest one.
 #[test]
@@ -470,10 +358,7 @@ fn test_every_range_attribute_is_read_back_as_emitted() {
 
     let mut attrs = Vec::new();
     for range in [
-        R {
-            lo: 875770417,
-            hi: 3618357,
-        },
+        R { lo: 30, hi: 25 },
         R::default(),
         R {
             lo: 0,
@@ -522,60 +407,23 @@ fn test_range_attribute_of_a_wrong_length_is_refused() {
         let wire = nla(kind, payload);
         AmneziaWireguardAttribute::parse(&NlaBuffer::new_checked(&wire).unwrap())
     };
+    for kind in 14..=17 {
+        for payload in [
+            &hex!("0500 0000")[..],
+            &hex!("0500 0000 0900 0000 0000 0000"),
+        ] {
+            let parsed = parse(kind, payload);
+            assert!(parsed.is_err(), "kind {kind}, {payload:?}: {parsed:?}");
+        }
+    }
     for kind in 27..=32 {
         for payload in [&hex!("0900")[..], &hex!("0900 0000 0000 0000")] {
             let parsed = parse(kind, payload);
             assert!(parsed.is_err(), "kind {kind}, {payload:?}: {parsed:?}");
         }
     }
-    let keepalive = nla(8 | 0x8000, &nla(0x8000, &nla(5, &hex!("1900 00"))));
-    assert!(parse_msg_checked(&keepalive, 3).is_err());
-}
-
-// A magic header of the wrong length for the version that sent it is refused rather than read
-// as another form.
-#[test]
-fn test_magic_header_of_a_wrong_length_for_its_version_is_refused() {
-    for (payload, version) in [
-        (&hex!("0500 0000 0900 0000")[..], 1),
-        (&hex!("0500 0000")[..], 3),
-        (&hex!("0500 0000 0900 0000 0000 0000")[..], 3),
-    ] {
-        let parsed = parse_msg_checked(&nla(14, payload), version);
-        assert!(
-            parsed.is_err(),
-            "version {version}, {payload:?}: {parsed:?}"
-        );
-    }
-}
-
-// What this crate emits is what it reads back under the version its own header carries.
-#[test]
-fn test_message_is_read_back_under_its_own_version() {
-    use netlink_packet_generic::GenlFamily;
-
-    use AmneziaWireguardAttribute as A;
-    use AmneziaWireguardRange as R;
-
-    let msg = AmneziaWireguardMessage {
-        cmd: AmneziaWireguardCmd::SetDevice,
-        attributes: vec![
-            A::IfName("awg0".into()),
-            A::H1(R {
-                lo: 875770417,
-                hi: 3618357,
-            }),
-            A::H2(R { lo: 5, hi: 9 }),
-            A::H3(7.into()),
-            A::H4(R::default()),
-            A::Peers(vec![AmneziaWireguardPeer(vec![
-                AmneziaWireguardPeerAttribute::PersistentKeepalive(R { lo: 25, hi: 30 }),
-            ])]),
-        ],
-    };
-    let mut buffer = vec![0; msg.buffer_len()];
-    msg.emit(&mut buffer);
-    assert_eq!(parse_msg(&buffer, msg.version()), msg.attributes);
+    let keepalive = parse(8 | 0x8000, &nla(0x8000, &nla(5, &hex!("1900"))));
+    assert!(keepalive.is_err(), "{keepalive:?}");
 }
 
 #[test]

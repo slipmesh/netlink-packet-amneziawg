@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use netlink_packet_core::{
-    DecodeError, Emitable, ErrorContext, NlasIterator, ParseableParametrized,
+    DecodeError, Emitable, ErrorContext, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader};
 
@@ -45,10 +45,7 @@ impl ParseableParametrized<[u8], GenlHeader> for AmneziaWireguardMessage {
         let mut attributes = Vec::new();
         for nla in NlasIterator::new(buf) {
             let nla = &nla.context("failed to parse amneziawg netlink attributes")?;
-            attributes.push(AmneziaWireguardAttribute::parse_for_family_version(
-                nla,
-                Some(header.version),
-            )?);
+            attributes.push(AmneziaWireguardAttribute::parse(nla)?);
         }
         Ok(Self {
             cmd: header.cmd.into(),

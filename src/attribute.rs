@@ -44,49 +44,6 @@ const WGDEVICE_A_MAX_HANDSHAKE_ATTEMPTS: u16 = 32;
 const WGDEVICE_A_RANDOM_TRAILERS: u16 = 33;
 const WGDEVICE_A_DISABLE_COOKIES: u16 = 34;
 
-/// A magic header has been a `u32` (genl family version 1), a string holding
-/// `v` or `lo-hi` (version 2) and a `u64` range (version 3). The family
-/// version says which. Without one the payload is read in the form this
-/// crate emits: guessing from its bytes takes a range for a string of digits.
-fn parse_magic_header(
-    payload: &[u8],
-    family_version: Option<u8>,
-) -> Result<AmneziaWireguardRange<u32>, DecodeError> {
-    match family_version {
-        Some(1) => Ok(parse_u32(payload)
-            .context("invalid u32 magic header value")?
-            .into()),
-        Some(2) => magic_header_spec(payload).ok_or_else(|| {
-            DecodeError::from(format!(
-                "invalid magic header string {:?}",
-                String::from_utf8_lossy(payload)
-            ))
-        }),
-        _ => Ok(AmneziaWireguardRange::<u32>::from_wire(
-            parse_u64(payload).context("invalid u64 magic header value")?,
-        )),
-    }
-}
-
-/// Decimal digits holding `v` or `lo-hi`, then one NUL and nothing after it.
-fn magic_header_spec(payload: &[u8]) -> Option<AmneziaWireguardRange<u32>> {
-    let (0, spec) = payload.split_last()? else {
-        return None;
-    };
-    if !spec.iter().all(|b| b.is_ascii_digit() || *b == b'-') {
-        return None;
-    }
-    let spec = std::str::from_utf8(spec).ok()?;
-    let end = |digits: &str| digits.parse().ok();
-    match spec.split_once('-') {
-        Some((lo, hi)) => Some(AmneziaWireguardRange {
-            lo: end(lo)?,
-            hi: end(hi)?,
-        }),
-        None => end(spec).map(AmneziaWireguardRange::from),
-    }
-}
-
 fn parse_key<const N: usize>(payload: &[u8], name: &'static str) -> Result<[u8; N], DecodeError> {
     payload
         .try_into()
@@ -114,9 +71,7 @@ pub enum AmneziaWireguardAttribute {
     S2(u16),
     /// Magic header: the type a packet of its kind is sent with, drawn out
     /// of the range, and the only ones matched on receiving. Here the zero
-    /// range is the value 0, not "unset". Emitted in the form of the
-    /// AmneziaWG 3.0 kernel module (genl family version 3); the number and
-    /// the string older modules send are read into the same range.
+    /// range is the value 0, not "unset".
     H1(AmneziaWireguardRange<u32>),
     H2(AmneziaWireguardRange<u32>),
     H3(AmneziaWireguardRange<u32>),
@@ -192,13 +147,15 @@ impl AmneziaWireguardAttribute {
             _ => return None,
         })
     }
+
+    fn upstream(&self) -> WireguardAttribute {
+        self.to_wireguard()
+            .expect("every device attribute not encoded here is mapped by to_wireguard")
+    }
 }
 
 impl Nla for AmneziaWireguardAttribute {
     fn value_len(&self) -> usize {
-        if let Some(v) = self.to_wireguard() {
-            return v.value_len();
-        }
         match self {
             Self::I1(v) | Self::I2(v) | Self::I3(v) | Self::I4(v) | Self::I5(v) => v.len() + 1,
             Self::HeaderProtectionKey(_) => HEADER_PROTECTION_KEY_LEN,
@@ -220,20 +177,11 @@ impl Nla for AmneziaWireguardAttribute {
             | Self::S3(_)
             | Self::S4(_) => 2,
             Self::Other(v) => v.value_len(),
-            Self::IfIndex(_)
-            | Self::IfName(_)
-            | Self::PrivateKey(_)
-            | Self::PublicKey(_)
-            | Self::ListenPort(_)
-            | Self::Fwmark(_)
-            | Self::Flags(_) => unreachable!("emitted by the upstream crate"),
+            _ => self.upstream().value_len(),
         }
     }
 
     fn kind(&self) -> u16 {
-        if let Some(v) = self.to_wireguard() {
-            return v.kind();
-        }
         match self {
             Self::Peers(_) => WGDEVICE_A_PEERS | NLA_F_NESTED,
             Self::Peer(_) => WGDEVICE_A_PEER | NLA_F_NESTED,
@@ -263,20 +211,11 @@ impl Nla for AmneziaWireguardAttribute {
             Self::RandomTrailers(_) => WGDEVICE_A_RANDOM_TRAILERS,
             Self::DisableCookies(_) => WGDEVICE_A_DISABLE_COOKIES,
             Self::Other(attr) => attr.kind(),
-            Self::IfIndex(_)
-            | Self::IfName(_)
-            | Self::PrivateKey(_)
-            | Self::PublicKey(_)
-            | Self::ListenPort(_)
-            | Self::Fwmark(_)
-            | Self::Flags(_) => unreachable!("emitted by the upstream crate"),
+            _ => self.upstream().kind(),
         }
     }
 
     fn emit_value(&self, buffer: &mut [u8]) {
-        if let Some(v) = self.to_wireguard() {
-            return v.emit_value(buffer);
-        }
         match self {
             Self::I1(s) | Self::I2(s) | Self::I3(s) | Self::I4(s) | Self::I5(s) => {
                 buffer[..s.len()].copy_from_slice(s.as_bytes());
@@ -303,30 +242,13 @@ impl Nla for AmneziaWireguardAttribute {
             | Self::S4(v) => emit_u16(buffer, *v).unwrap(),
             Self::RandomTrailers(v) | Self::DisableCookies(v) => buffer[0] = u8::from(*v),
             Self::Other(attr) => attr.emit_value(buffer),
-            Self::IfIndex(_)
-            | Self::IfName(_)
-            | Self::PrivateKey(_)
-            | Self::PublicKey(_)
-            | Self::ListenPort(_)
-            | Self::Fwmark(_)
-            | Self::Flags(_) => unreachable!("emitted by the upstream crate"),
+            _ => self.upstream().emit_value(buffer),
         }
     }
 }
 
 impl<'a, T: AsRef<[u8]> + ?Sized> Parseable<NlaBuffer<&'a T>> for AmneziaWireguardAttribute {
     fn parse(buf: &NlaBuffer<&'a T>) -> Result<Self, DecodeError> {
-        Self::parse_for_family_version(buf, None)
-    }
-}
-
-impl AmneziaWireguardAttribute {
-    /// Parses with the genl family version from the message header, which
-    /// decides the magic header wire type.
-    pub(crate) fn parse_for_family_version<T: AsRef<[u8]> + ?Sized>(
-        buf: &NlaBuffer<&T>,
-        family_version: Option<u8>,
-    ) -> Result<Self, DecodeError> {
         let payload = buf.value();
         let u16_attr =
             |name: &'static str| parse_u16(payload).context(format!("invalid {name} value"));
@@ -338,7 +260,9 @@ impl AmneziaWireguardAttribute {
         let string_attr =
             |name: &'static str| parse_string(payload).context(format!("invalid {name} value"));
         let magic_header = |name: &'static str| {
-            parse_magic_header(payload, family_version).context(format!("invalid {name} value"))
+            parse_u64(payload)
+                .context(format!("invalid {name} value"))
+                .map(AmneziaWireguardRange::<u32>::from_wire)
         };
         let flag_attr = |name: &'static str| {
             parse_u8(payload)
