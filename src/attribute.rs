@@ -211,7 +211,13 @@ impl Nla for AmneziaWireguardAttribute {
             Self::RandomTrailers(_) => WGDEVICE_A_RANDOM_TRAILERS,
             Self::DisableCookies(_) => WGDEVICE_A_DISABLE_COOKIES,
             Self::Other(attr) => attr.kind(),
-            _ => self.upstream().kind(),
+            Self::IfIndex(_)
+            | Self::IfName(_)
+            | Self::PrivateKey(_)
+            | Self::PublicKey(_)
+            | Self::ListenPort(_)
+            | Self::Fwmark(_)
+            | Self::Flags(_) => self.upstream().kind(),
         }
     }
 
