@@ -68,7 +68,8 @@ fn skip<T>(reason: &str) -> Option<T> {
 }
 
 /// A genetlink handle and the amneziawg family version, or `None` when the
-/// tests cannot run here.
+/// tests cannot run here. The tests that set no ranges call this directly, and
+/// so run on a module older than AmneziaWG 3.0 too.
 async fn setup() -> Option<(GenetlinkHandle, u32)> {
     if !nix::unistd::geteuid().is_root() {
         return skip("not running as root");
@@ -230,20 +231,24 @@ async fn with_interfaces<const N: usize>(
     }
 }
 
-fn allowed_ip(address: IpAddr, cidr: u8) -> AmneziaWireguardAllowedIp {
-    let family = match address {
+fn family(address: IpAddr) -> AmneziaWireguardAllowedIpAttr {
+    AmneziaWireguardAllowedIpAttr::Family(match address {
         IpAddr::V4(_) => AmneziaWireguardAddressFamily::Ipv4,
         IpAddr::V6(_) => AmneziaWireguardAddressFamily::Ipv6,
-    };
+    })
+}
+
+fn allowed_ip(address: IpAddr, cidr: u8) -> AmneziaWireguardAllowedIp {
     AmneziaWireguardAllowedIp(vec![
-        AmneziaWireguardAllowedIpAttr::Family(family),
+        family(address),
         AmneziaWireguardAllowedIpAttr::IpAddr(address),
         AmneziaWireguardAllowedIpAttr::Cidr(cidr),
     ])
 }
 
-/// A peer's allowed IPs as address and prefix length, in order: the kernel
-/// reports an allowed IP's attributes in an order of its own.
+/// A peer's allowed IPs as address and prefix length, in order, each checked to
+/// carry its address's family: the kernel reports an allowed IP's attributes in
+/// an order of its own.
 fn allowed_ips(peer: &[P]) -> Vec<(IpAddr, u8)> {
     let mut ips: Vec<_> = peer
         .iter()
@@ -261,8 +266,13 @@ fn allowed_ips(peer: &[P]) -> Vec<(IpAddr, u8)> {
                 AmneziaWireguardAllowedIpAttr::Cidr(cidr) => Some(*cidr),
                 _ => None,
             });
+            let address = address.unwrap_or_else(|| panic!("allowed IP {ip:?} without an address"));
+            assert!(
+                ip.contains(&family(address)),
+                "allowed IP {ip:?} without its address's family"
+            );
             (
-                address.unwrap_or_else(|| panic!("allowed IP {ip:?} without an address")),
+                address,
                 cidr.unwrap_or_else(|| panic!("allowed IP {ip:?} without a prefix length")),
             )
         })
@@ -444,8 +454,6 @@ fn device_parameters(header_protection_key: [u8; 32], content_padding: R<u16>) -
 
 const CONTENT_PADDING: R<u16> = R { lo: 8, hi: 16 };
 
-// The one test that runs on a module older than AmneziaWG 3.0, whose device
-// the crate still reads.
 #[tokio::test]
 async fn test_get_device_on_amneziawg_interface() {
     let _guard = TEST_MUTEX.lock().await;
@@ -875,8 +883,8 @@ const UDP_HEADER_LEN: usize = 8;
 
 /// Passes a small payload and one at the tunnel MTU each way over a link with
 /// every device parameter set, and reads back what the link shows. Cookie
-/// replies, and so `S3` and `H3`, never go out on it, and no timer fires in a
-/// run this short.
+/// replies, and so `S3` and `H3`, never go out on it, and the rekey, reject and
+/// keepalive timeouts do not fire in a run this short.
 async fn link_passes_traffic(content_padding: R<u16>) {
     let _guard = TEST_MUTEX.lock().await;
     let Some(mut handle) = setup_for_link().await else {

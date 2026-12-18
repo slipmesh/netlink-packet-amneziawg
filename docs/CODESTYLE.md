@@ -21,7 +21,7 @@
   types. Variants keep the upstream name where the attribute is shared.
 - Netlink constants carry the kernel UAPI name and value: `WGDEVICE_A_*`, `WGPEER_A_*`.
 - Tests are named `test_<subject>` for the attribute or behaviour they pin:
-  `test_device_peer_wire_format`, `test_keepalive_range_roundtrip`.
+  `test_amnezia_attribute_wire_format`, `test_empty_peers_roundtrip`.
 
 ## Error handling
 

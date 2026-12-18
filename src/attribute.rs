@@ -192,13 +192,15 @@ impl AmneziaWireguardAttribute {
             _ => return None,
         })
     }
+
+    fn upstream(&self) -> WireguardAttribute {
+        self.to_wireguard()
+            .expect("every device attribute not encoded here is mapped by to_wireguard")
+    }
 }
 
 impl Nla for AmneziaWireguardAttribute {
     fn value_len(&self) -> usize {
-        if let Some(v) = self.to_wireguard() {
-            return v.value_len();
-        }
         match self {
             Self::I1(v) | Self::I2(v) | Self::I3(v) | Self::I4(v) | Self::I5(v) => v.len() + 1,
             Self::HeaderProtectionKey(_) => HEADER_PROTECTION_KEY_LEN,
@@ -220,20 +222,11 @@ impl Nla for AmneziaWireguardAttribute {
             | Self::S3(_)
             | Self::S4(_) => 2,
             Self::Other(v) => v.value_len(),
-            Self::IfIndex(_)
-            | Self::IfName(_)
-            | Self::PrivateKey(_)
-            | Self::PublicKey(_)
-            | Self::ListenPort(_)
-            | Self::Fwmark(_)
-            | Self::Flags(_) => unreachable!("emitted by the upstream crate"),
+            _ => self.upstream().value_len(),
         }
     }
 
     fn kind(&self) -> u16 {
-        if let Some(v) = self.to_wireguard() {
-            return v.kind();
-        }
         match self {
             Self::Peers(_) => WGDEVICE_A_PEERS | NLA_F_NESTED,
             Self::Peer(_) => WGDEVICE_A_PEER | NLA_F_NESTED,
@@ -269,14 +262,11 @@ impl Nla for AmneziaWireguardAttribute {
             | Self::PublicKey(_)
             | Self::ListenPort(_)
             | Self::Fwmark(_)
-            | Self::Flags(_) => unreachable!("emitted by the upstream crate"),
+            | Self::Flags(_) => self.upstream().kind(),
         }
     }
 
     fn emit_value(&self, buffer: &mut [u8]) {
-        if let Some(v) = self.to_wireguard() {
-            return v.emit_value(buffer);
-        }
         match self {
             Self::I1(s) | Self::I2(s) | Self::I3(s) | Self::I4(s) | Self::I5(s) => {
                 buffer[..s.len()].copy_from_slice(s.as_bytes());
@@ -303,13 +293,7 @@ impl Nla for AmneziaWireguardAttribute {
             | Self::S4(v) => emit_u16(buffer, *v).unwrap(),
             Self::RandomTrailers(v) | Self::DisableCookies(v) => buffer[0] = u8::from(*v),
             Self::Other(attr) => attr.emit_value(buffer),
-            Self::IfIndex(_)
-            | Self::IfName(_)
-            | Self::PrivateKey(_)
-            | Self::PublicKey(_)
-            | Self::ListenPort(_)
-            | Self::Fwmark(_)
-            | Self::Flags(_) => unreachable!("emitted by the upstream crate"),
+            _ => self.upstream().emit_value(buffer),
         }
     }
 }
