@@ -5,9 +5,10 @@
 //! tests, which read their tunnel with a packet socket.
 //!
 //! These tests are compiled only on Linux. They skip themselves when the
-//! AmneziaWG family is not available, its module is older than AmneziaWG 3.0
-//! or the process lacks the privileges they need. `AWG_INTEGRATION=1` says the
-//! run is meant to reach the module: then a test that cannot run here fails.
+//! AmneziaWG family is not available or the process lacks the privileges they
+//! need; the ones that set ranges also skip on a module older than AmneziaWG
+//! 3.0. `AWG_INTEGRATION=1` says the run is meant to reach the module: then a
+//! test that cannot run here fails.
 
 #![cfg(target_os = "linux")]
 
@@ -66,23 +67,34 @@ fn skip<T>(reason: &str) -> Option<T> {
     None
 }
 
-/// A genetlink handle, or `None` when the tests cannot run here.
-async fn setup() -> Option<GenetlinkHandle> {
+/// A genetlink handle and the amneziawg family version, or `None` when the
+/// tests cannot run here. The tests that set no ranges call this directly, and
+/// so run on a module older than AmneziaWG 3.0 too.
+async fn setup() -> Option<(GenetlinkHandle, u32)> {
     if !nix::unistd::geteuid().is_root() {
         return skip("not running as root");
     }
     let (connection, mut handle, _) = genetlink::new_connection().unwrap();
     tokio::spawn(connection);
-    match family_version(&mut handle).await {
-        None => skip("amneziawg family not available"),
-        Some(version) if version < 3 => skip("the module is older than AmneziaWG 3.0"),
-        Some(_) => Some(handle),
-    }
+    let Some(version) = family_version(&mut handle).await else {
+        return skip("amneziawg family not available");
+    };
+    Some((handle, version))
 }
 
-/// As [`setup`], for a test that reads its tunnel.
+/// As [`setup`], for a test that sets ranges: they are emitted in the form
+/// of genl family version 3, which an older module does not take.
+async fn setup_for_ranges() -> Option<GenetlinkHandle> {
+    let (handle, version) = setup().await?;
+    if version < 3 {
+        return skip("the module is older than AmneziaWG 3.0");
+    }
+    Some(handle)
+}
+
+/// As [`setup_for_ranges`], for a test that reads its tunnel.
 async fn setup_for_link() -> Option<GenetlinkHandle> {
-    let handle = setup().await?;
+    let handle = setup_for_ranges().await?;
     match tunnel_tap() {
         Ok(_) => Some(handle),
         Err(Errno::EPERM) => skip("no CAP_NET_RAW for the packet socket that reads the tunnel"),
@@ -90,8 +102,9 @@ async fn setup_for_link() -> Option<GenetlinkHandle> {
     }
 }
 
-/// Queries the genl family version of the amneziawg module: 3 since AmneziaWG
-/// 3.0. `None` when the family is not registered.
+/// Queries the genl family version of the amneziawg module: 2 for the
+/// v1.0 module, 3 for AmneziaWG 3.0. `None` when the family is not
+/// registered.
 async fn family_version(handle: &mut GenetlinkHandle) -> Option<u32> {
     let genlmsg: GenlMessage<GenlCtrl> = GenlMessage::from_payload(GenlCtrl {
         cmd: GenlCtrlCmd::GetFamily,
@@ -444,7 +457,7 @@ const CONTENT_PADDING: R<u16> = R { lo: 8, hi: 16 };
 #[tokio::test]
 async fn test_get_device_on_amneziawg_interface() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup().await else {
+    let Some((mut handle, _)) = setup().await else {
         return;
     };
 
@@ -461,7 +474,7 @@ async fn test_get_device_on_amneziawg_interface() {
 #[tokio::test]
 async fn test_set_and_get_amnezia_parameters() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup().await else {
+    let Some(mut handle) = setup_for_ranges().await else {
         return;
     };
 
@@ -525,7 +538,7 @@ async fn test_set_and_get_amnezia_parameters() {
 #[tokio::test]
 async fn test_overlapping_header_ranges_are_refused() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup().await else {
+    let Some(mut handle) = setup_for_ranges().await else {
         return;
     };
 
@@ -547,7 +560,7 @@ async fn test_overlapping_header_ranges_are_refused() {
 #[tokio::test]
 async fn test_device_dump_split_over_messages_is_read_whole() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup().await else {
+    let Some((mut handle, _)) = setup().await else {
         return;
     };
 
@@ -597,7 +610,7 @@ async fn test_device_dump_split_over_messages_is_read_whole() {
 #[tokio::test]
 async fn test_peer_and_allowed_ip_flags_take_effect() {
     let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup().await else {
+    let Some((mut handle, _)) = setup().await else {
         return;
     };
 

@@ -44,6 +44,49 @@ const WGDEVICE_A_MAX_HANDSHAKE_ATTEMPTS: u16 = 32;
 const WGDEVICE_A_RANDOM_TRAILERS: u16 = 33;
 const WGDEVICE_A_DISABLE_COOKIES: u16 = 34;
 
+/// A magic header has been a `u32` (genl family version 1), a string holding
+/// `v` or `lo-hi` (version 2) and a `u64` range (version 3). The family
+/// version says which. Without one the payload is read in the form this
+/// crate emits: guessing from its bytes takes a range for a string of digits.
+fn parse_magic_header(
+    payload: &[u8],
+    family_version: Option<u8>,
+) -> Result<AmneziaWireguardRange<u32>, DecodeError> {
+    match family_version {
+        Some(1) => Ok(parse_u32(payload)
+            .context("invalid u32 magic header value")?
+            .into()),
+        Some(2) => magic_header_spec(payload).ok_or_else(|| {
+            DecodeError::from(format!(
+                "invalid magic header string {:?}",
+                String::from_utf8_lossy(payload)
+            ))
+        }),
+        _ => Ok(AmneziaWireguardRange::<u32>::from_wire(
+            parse_u64(payload).context("invalid u64 magic header value")?,
+        )),
+    }
+}
+
+/// Decimal digits holding `v` or `lo-hi`, then one NUL and nothing after it.
+fn magic_header_spec(payload: &[u8]) -> Option<AmneziaWireguardRange<u32>> {
+    let (0, spec) = payload.split_last()? else {
+        return None;
+    };
+    if !spec.iter().all(|b| b.is_ascii_digit() || *b == b'-') {
+        return None;
+    }
+    let spec = std::str::from_utf8(spec).ok()?;
+    let end = |digits: &str| digits.parse().ok();
+    match spec.split_once('-') {
+        Some((lo, hi)) => Some(AmneziaWireguardRange {
+            lo: end(lo)?,
+            hi: end(hi)?,
+        }),
+        None => end(spec).map(AmneziaWireguardRange::from),
+    }
+}
+
 fn parse_key<const N: usize>(payload: &[u8], name: &'static str) -> Result<[u8; N], DecodeError> {
     payload
         .try_into()
@@ -71,7 +114,9 @@ pub enum AmneziaWireguardAttribute {
     S2(u16),
     /// Magic header: the type a packet of its kind is sent with, drawn out
     /// of the range, and the only ones matched on receiving. Here the zero
-    /// range is the value 0, not "unset".
+    /// range is the value 0, not "unset". Emitted in the form of the
+    /// AmneziaWG 3.0 kernel module (genl family version 3); the number and
+    /// the string older modules send are read into the same range.
     H1(AmneziaWireguardRange<u32>),
     H2(AmneziaWireguardRange<u32>),
     H3(AmneziaWireguardRange<u32>),
@@ -255,6 +300,17 @@ impl Nla for AmneziaWireguardAttribute {
 
 impl<'a, T: AsRef<[u8]> + ?Sized> Parseable<NlaBuffer<&'a T>> for AmneziaWireguardAttribute {
     fn parse(buf: &NlaBuffer<&'a T>) -> Result<Self, DecodeError> {
+        Self::parse_for_family_version(buf, None)
+    }
+}
+
+impl AmneziaWireguardAttribute {
+    /// Parses with the genl family version from the message header, which
+    /// decides the magic header wire type.
+    pub(crate) fn parse_for_family_version<T: AsRef<[u8]> + ?Sized>(
+        buf: &NlaBuffer<&T>,
+        family_version: Option<u8>,
+    ) -> Result<Self, DecodeError> {
         let payload = buf.value();
         let u16_attr =
             |name: &'static str| parse_u16(payload).context(format!("invalid {name} value"));
@@ -266,9 +322,7 @@ impl<'a, T: AsRef<[u8]> + ?Sized> Parseable<NlaBuffer<&'a T>> for AmneziaWiregua
         let string_attr =
             |name: &'static str| parse_string(payload).context(format!("invalid {name} value"));
         let magic_header = |name: &'static str| {
-            parse_u64(payload)
-                .context(format!("invalid {name} value"))
-                .map(AmneziaWireguardRange::<u32>::from_wire)
+            parse_magic_header(payload, family_version).context(format!("invalid {name} value"))
         };
         let flag_attr = |name: &'static str| {
             parse_u8(payload)

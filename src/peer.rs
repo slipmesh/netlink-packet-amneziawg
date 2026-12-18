@@ -68,7 +68,9 @@ pub enum AmneziaWireguardPeerAttribute {
     PublicKey([u8; 32]),
     PresharedKey([u8; 32]),
     Endpoint(SocketAddr),
-    /// Persistent keepalive interval in seconds.
+    /// Persistent keepalive interval in seconds. Emitted in the form of the
+    /// AmneziaWG 3.0 kernel module (genl family version 3); the single
+    /// interval older modules send is read into the same range.
     PersistentKeepalive(AmneziaWireguardRange<u16>),
     LastHandshake(AmneziaWireguardTimeSpec),
     RxBytes(u64),
@@ -105,6 +107,7 @@ impl AmneziaWireguardPeerAttribute {
             WireguardPeerAttribute::PublicKey(v) => Self::PublicKey(v),
             WireguardPeerAttribute::PresharedKey(v) => Self::PresharedKey(v),
             WireguardPeerAttribute::Endpoint(v) => Self::Endpoint(v),
+            WireguardPeerAttribute::PersistentKeepalive(v) => Self::PersistentKeepalive(v.into()),
             WireguardPeerAttribute::LastHandshake(v) => Self::LastHandshake(v),
             WireguardPeerAttribute::RxBytes(v) => Self::RxBytes(v),
             WireguardPeerAttribute::TxBytes(v) => Self::TxBytes(v),
@@ -154,10 +157,11 @@ impl Nla for AmneziaWireguardPeerAttribute {
 
 impl<'a, T: AsRef<[u8]> + ?Sized> Parseable<NlaBuffer<&'a T>> for AmneziaWireguardPeerAttribute {
     fn parse(buf: &NlaBuffer<&'a T>) -> Result<Self, DecodeError> {
-        if buf.kind() == WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL {
+        let payload = buf.value();
+        if buf.kind() == WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL && payload.len() == 4 {
             return Ok(Self::PersistentKeepalive(
                 AmneziaWireguardRange::<u16>::from_wire(
-                    parse_u32(buf.value())
+                    parse_u32(payload)
                         .context("invalid WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL value")?,
                 ),
             ));
