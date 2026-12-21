@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-21
+
+### Build system 🛠️
+
+- Raise the minor version for a breaking change before 1.0 (#20)
+- Update rust crate env_logger to 0.11.12 (#22)
+- Update rust crate getrandom to 0.4.4 (#23)
+- Update rust crate env_logger to 0.11.13 (#25)
+- Update rust crate tokio to 1.54.2 (#26)
+- Update pin-project-lite to 0.2.19 and serde to 1.0.230 (#29)
+- Update rust crate tokio to 1.55.0 (#30)
+
+### CI/CD ⚙️
+
+- Open the release PR as the organisation's ci app (#18)
+- Move the shared workflows to v4.0.2 (#21)
+- Move the shared workflows to v4.0.3 (#24)
+- Call the shared workflows from SvarogLab/.github v4.0.0 (#31)
+
+### Changed 🔧
+
+- Move the wire format tests into tests/ (#17)
+- Emit the attributes shared with WireGuard through one arm (#28)
+
+### Tests ✅
+
+- Cover every parameter, peer flag, split dump and a working link on the module (#16)
+
 ## [0.2.0] - 2026-11-16
 
 ### Breaking changes 💥
