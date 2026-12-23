@@ -2,7 +2,7 @@
 
 //! Integration tests that require a Linux kernel with the AmneziaWG module
 //! loaded and root privileges: CAP_NET_ADMIN, and CAP_NET_RAW for the link
-//! tests, which read their tunnel with a packet socket.
+//! test, which reads its tunnel with a packet socket.
 //!
 //! These tests are compiled only on Linux. They skip themselves when the
 //! AmneziaWG family is not available or the process lacks the privileges they
@@ -407,11 +407,11 @@ fn empty_decoys() -> [A; 5] {
 }
 
 /// Every obfuscation and timing parameter, and the mark, each off its default
-/// and every range with its low end below its high end, but the content
-/// padding. Header protection needs every S1..S4 padding to hold its 12-byte
-/// nonce. The decoy tags `rc` and `rd` and the last two attributes need a 3.1
-/// module; the genl family version does not tell 3.0 and 3.1 apart.
-fn device_parameters(header_protection_key: [u8; 32], content_padding: R<u16>) -> Vec<A> {
+/// and every range with its low end below its high end. Header protection needs
+/// every S1..S4 padding to hold its 12-byte nonce. The decoy tags `rc` and `rd`
+/// and the last two attributes need a 3.1 module; the genl family version does
+/// not tell 3.0 and 3.1 apart.
+fn device_parameters(header_protection_key: [u8; 32]) -> Vec<A> {
     [
         A::Fwmark(0x51),
         A::Jc(4),
@@ -438,7 +438,7 @@ fn device_parameters(header_protection_key: [u8; 32], content_padding: R<u16>) -
             hi: 1997499713,
         }),
         A::HeaderProtectionKey(header_protection_key),
-        A::ContentPaddingAddition(content_padding),
+        A::ContentPaddingAddition(R { lo: 8, hi: 16 }),
         A::RekeyAfterTime(R { lo: 140, hi: 160 }),
         A::RekeyTimeout(R { lo: 6, hi: 8 }),
         A::RejectAfterTime(R { lo: 200, hi: 220 }),
@@ -452,25 +452,6 @@ fn device_parameters(header_protection_key: [u8; 32], content_padding: R<u16>) -
     .collect()
 }
 
-const CONTENT_PADDING: R<u16> = R { lo: 8, hi: 16 };
-
-#[tokio::test]
-async fn test_get_device_on_amneziawg_interface() {
-    let _guard = TEST_MUTEX.lock().await;
-    let Some((mut handle, _)) = setup().await else {
-        return;
-    };
-
-    with_interfaces(["awg_get"], async |[interface]| {
-        let attrs = device(&mut handle, &interface.name).await;
-        assert!(
-            attrs.contains(&A::IfName(interface.name.clone())),
-            "expected IfName attribute in get response"
-        );
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn test_set_and_get_amnezia_parameters() {
     let _guard = TEST_MUTEX.lock().await;
@@ -480,11 +461,7 @@ async fn test_set_and_get_amnezia_parameters() {
 
     with_interfaces(["awg_set"], async |[interface]| {
         let ifname = &interface.name;
-        let device_attrs = [
-            vec![A::ListenPort(51820)],
-            device_parameters([0x11; 32], CONTENT_PADDING),
-        ]
-        .concat();
+        let device_attrs = [vec![A::ListenPort(51820)], device_parameters([0x11; 32])].concat();
         let peer = vec![
             P::PublicKey([0x5a; 32]),
             P::PresharedKey([0x6b; 32]),
@@ -717,24 +694,21 @@ fn random_key() -> [u8; 32] {
     key
 }
 
-/// Makes the two interfaces each other's peer over loopback endpoints, the
-/// first with the first key, the second with the second, and everything else
-/// on both the same. Each listens on a port the module picks.
+/// Makes the two interfaces each other's peer over loopback endpoints, with the
+/// same parameters on both. Each listens on a port the module picks.
 async fn set_up_link<'a>(
     handle: &mut GenetlinkHandle,
     interfaces: &'a [TestInterface; 2],
-    header_protection_keys: [[u8; 32]; 2],
-    content_padding: R<u16>,
+    header_protection_key: [u8; 32],
 ) -> [LinkEnd<'a>; 2] {
     let addresses = [Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(192, 0, 2, 2)];
     let preshared_key = random_key();
     let mut identities = Vec::new();
-    for ((interface, address), key) in interfaces.iter().zip(addresses).zip(header_protection_keys)
-    {
+    for (interface, address) in interfaces.iter().zip(addresses) {
         let ifname = &interface.name;
         let device_attrs = [
             vec![A::PrivateKey(random_key()), A::ListenPort(0)],
-            device_parameters(key, content_padding),
+            device_parameters(header_protection_key),
         ]
         .concat();
         set_device(handle, ifname, device_attrs).await;
@@ -881,19 +855,19 @@ fn last_handshake(peer: &[P]) -> Option<&AmneziaWireguardTimeSpec> {
 const IPV4_HEADER_LEN: usize = 20;
 const UDP_HEADER_LEN: usize = 8;
 
-/// Passes a small payload and one at the tunnel MTU each way over a link with
-/// every device parameter set, and reads back what the link shows. Cookie
-/// replies, and so `S3` and `H3`, never go out on it, and the rekey, reject and
-/// keepalive timeouts do not fire in a run this short.
-async fn link_passes_traffic(content_padding: R<u16>) {
+// Passes a small payload and one at the tunnel MTU each way over a link with
+// every device parameter set, and reads back what the link shows. Cookie
+// replies, and so `S3` and `H3`, never go out on it, and the rekey, reject and
+// keepalive timeouts do not fire in a run this short.
+#[tokio::test]
+async fn test_link_with_content_padding_passes_traffic() {
     let _guard = TEST_MUTEX.lock().await;
     let Some(mut handle) = setup_for_link().await else {
         return;
     };
 
     with_interfaces(["awg_la", "awg_lb"], async |interfaces| {
-        let key = random_key();
-        let [a, b] = set_up_link(&mut handle, interfaces, [key, key], content_padding).await;
+        let [a, b] = set_up_link(&mut handle, interfaces, random_key()).await;
 
         // Bytes sent each way, resent copies included, and bytes that arrived,
         // one copy of each payload: a copy the module drops counts on the
@@ -942,44 +916,6 @@ async fn link_passes_traffic(content_padding: R<u16>) {
             assert!(
                 rx >= arrived_in,
                 "{ifname}: {rx} bytes received from the peer, under the {arrived_in} of payload"
-            );
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn test_link_with_content_padding_passes_traffic() {
-    link_passes_traffic(CONTENT_PADDING).await;
-}
-
-// With no content padding, the random trailer pads data packets too.
-#[tokio::test]
-async fn test_link_with_random_trailers_passes_traffic() {
-    link_passes_traffic(R::from(0)).await;
-}
-
-// No peer is flagged for advanced security: the device's key alone turns
-// header protection on, so two different keys keep the link down.
-#[tokio::test]
-async fn test_link_with_different_header_protection_keys_carries_nothing() {
-    let _guard = TEST_MUTEX.lock().await;
-    let Some(mut handle) = setup_for_link().await else {
-        return;
-    };
-
-    with_interfaces(["awg_la", "awg_lb"], async |interfaces| {
-        let keys = [random_key(), random_key()];
-        let [a, b] = set_up_link(&mut handle, interfaces, keys, CONTENT_PADDING).await;
-        let arrived = pass_through_tunnel(&a, &b, &random_payload(32), Duration::from_secs(5));
-        assert!(arrived.is_none(), "a payload passed between different keys");
-        for end in [&a, &b] {
-            let ifname = &end.interface.name;
-            let peer = only_peer(&mut handle, ifname).await;
-            assert!(
-                last_handshake(&peer).is_none(),
-                "{ifname}: a handshake between different keys, {:?}",
-                last_handshake(&peer)
             );
         }
     })

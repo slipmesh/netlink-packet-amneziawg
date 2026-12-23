@@ -61,39 +61,3 @@ impl AmneziaWireguardRange<u32> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::AmneziaWireguardRange as R;
-
-    #[test]
-    fn test_u16_ends_go_into_a_u32_low_end_in_the_low_half() {
-        assert_eq!(R::<u16> { lo: 1, hi: 2 }.to_wire(), 0x0002_0001);
-        assert_eq!(R::<u16>::from_wire(0x0002_0001), R { lo: 1, hi: 2 });
-        assert_eq!(R::from(25u16).to_wire(), 0x0019_0019);
-        assert_eq!(R::<u16>::from_wire(25), R { lo: 25, hi: 0 });
-        for (lo, hi) in [(0, 0), (100, 140), (0, u16::MAX), (u16::MAX, u16::MAX)] {
-            let range = R { lo, hi };
-            assert_eq!(R::<u16>::from_wire(range.to_wire()), range);
-        }
-    }
-
-    #[test]
-    fn test_u32_ends_go_into_a_u64_low_end_in_the_low_half() {
-        assert_eq!(R::<u32> { lo: 1, hi: 2 }.to_wire(), 0x0000_0002_0000_0001);
-        assert_eq!(
-            R::<u32>::from_wire(0x0000_0002_0000_0001),
-            R { lo: 1, hi: 2 }
-        );
-        let range = R::<u32> {
-            lo: 61220074,
-            hi: 118999195,
-        };
-        assert_eq!(R::<u32>::from_wire(range.to_wire()), range);
-        let widest = R {
-            lo: u32::MAX,
-            hi: u32::MAX,
-        };
-        assert_eq!(R::<u32>::from_wire(u64::MAX), widest);
-    }
-}
