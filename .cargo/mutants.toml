@@ -1,0 +1,4 @@
+# The two sides of each `|` never have a bit in common, so `^` gives the same number.
+exclude_re = [
+    "src/(range|attribute|peer).rs:.*replace \\| with \\^ in .*::(to_wire|kind)\\b",
+]

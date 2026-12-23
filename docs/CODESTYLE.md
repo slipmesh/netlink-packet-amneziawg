@@ -21,7 +21,7 @@
   types. Variants keep the upstream name where the attribute is shared.
 - Netlink constants carry the kernel UAPI name and value: `WGDEVICE_A_*`, `WGPEER_A_*`.
 - Tests are named `test_<subject>` for the attribute or behaviour they pin:
-  `test_amnezia_attribute_wire_format`, `test_empty_peers_roundtrip`.
+  `test_amnezia_attribute_wire_format`, `test_unknown_attributes_roundtrip_as_other`.
 
 ## Error handling
 
@@ -39,10 +39,8 @@
 - One module per netlink nesting level: `message.rs` for the family, `attribute.rs` for device
   attributes, `peer.rs` for peers; `range.rs` holds the AmneziaWG range wire format.
 - Tests of the wire format sit in `tests/wire_format.rs` and go through the public API only,
-  compiled on little-endian targets only because their byte captures are little-endian. A helper
-  with no wire bytes, such as `range.rs`, keeps its tests in a `#[cfg(test)] mod tests` at the end
-  of its own file. Tests that need the kernel module sit in `tests/integration.rs` and skip
-  themselves without it.
+  compiled on little-endian targets only because their byte captures are little-endian. Tests that
+  need the kernel module sit in `tests/integration.rs` and skip themselves without it.
 - A change to the wire format comes with a test that pins the bytes, not only a roundtrip: a
   roundtrip passes when emit and parse are wrong the same way.
 
